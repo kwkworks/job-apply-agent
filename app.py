@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import threading
+from datetime import datetime, timedelta, timezone
 
 import altair as alt
 import pandas as pd
@@ -12,7 +14,39 @@ from graph import MAX_ROUNDS, TOOL_BUDGET, latest, stream_team
 from jobs import FOLDERS, KEYS, Box
 
 st.set_page_config(page_title="구직 지원 준비 팀", layout="wide")
+# 새로 실행할 수 있는 횟수. 데모에 넣은 API 키의 비용을 막으려고 둔다
+DAILY_LIMIT = int(os.getenv("DEMO_DAILY_LIMIT", "15"))      # 모든 방문자를 합쳐 하루
+PERSON_LIMIT = int(os.getenv("DEMO_PERSON_LIMIT", "3"))     # 한 사람(접속 하나)이 하루
 MARK = {"추천": "✅ 추천", "제외": "⛔ 제외", "확인 못 함": "⚠️ 확인 못 함"}
+
+
+@st.cache_resource
+def usage() -> dict:
+    """오늘 실행한 횟수. 모든 방문자가 함께 쓰고, 앱이 다시 켜지면 0부터 센다."""
+    return {"day": "", "count": 0, "lock": threading.Lock()}
+
+
+def runs_left(take: bool = False) -> tuple[int, int]:
+    """오늘 남은 횟수 (이 사람, 전체). take=True 면 한 번을 쓰고, 이미 다 썼으면 (-1, -1) 을 돌려준다.
+    로그인이 없어 새로고침하면 사람별 횟수는 다시 센다. 비용을 막는 것은 전체 횟수다."""
+    u, me = usage(), st.session_state.setdefault("used", {})
+    today = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+    with u["lock"]:
+        if u["day"] != today:
+            u.update(day=today, count=0)
+        mine = me.get(today, 0)
+        if take:
+            if u["count"] >= DAILY_LIMIT or mine >= PERSON_LIMIT:
+                return -1, -1
+            u["count"] += 1
+            me[today] = mine = mine + 1
+        return max(PERSON_LIMIT - mine, 0), max(DAILY_LIMIT - u["count"], 0)
+
+
+def left_text(mine: int, total: int) -> str:
+    if mine and total:
+        return f"오늘 남은 실행: 나 {mine}번 / 전체 {total}번"
+    return ("오늘 전체 실행 횟수를 모두 썼습니다." if not total else f"한 사람이 하루에 {PERSON_LIMIT}번까지 실행할 수 있습니다.") + " '저장된 기록' 탭은 계속 볼 수 있습니다."
 
 
 def md(s: str) -> str:
@@ -166,7 +200,15 @@ with run_tab:
     if box.posts:
         with st.expander(f"공고 {len(box.posts)}개 보기"):
             st.dataframe(pd.DataFrame([{k: p[k] for k in KEYS} for p in box.posts.values()]), hide_index=True, width="stretch")
-    if st.button("지원 준비 시작", type="primary", disabled=not (ready and os.getenv("OPENAI_API_KEY"))):
+    mine, total = runs_left()
+    note = st.empty()
+    if os.getenv("OPENAI_API_KEY"):
+        note.caption(left_text(mine, total))
+    go = st.button("지원 준비 시작", type="primary", disabled=not (ready and mine and total and os.getenv("OPENAI_API_KEY")))
+    if go and (now := runs_left(take=True))[1] < 0:
+        st.warning("방금 오늘 실행 횟수를 모두 썼습니다. 내일 다시 실행할 수 있습니다.")
+    elif go:
+        note.caption(left_text(*now))
         st.session_state.pop("run", None)
         with st.status("에이전트 팀이 일하고 있습니다", expanded=True) as status:
             try:
