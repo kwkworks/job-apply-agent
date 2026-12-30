@@ -7,7 +7,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from compare import INPUTS, RUNS
+from compare import INPUTS, KINDS, RUNS
 from graph import MAX_ROUNDS, TOOL_BUDGET, latest, stream_team
 from jobs import FOLDERS, KEYS, Box
 
@@ -191,7 +191,7 @@ with saved_tab:
     else:
         def label(p):
             name, kind, n = p.stem.rsplit("_", 2)
-            return f"{INPUTS[name]['title']} · {'팀' if kind == 'team' else '단일 에이전트'} {n}회"
+            return f"{INPUTS[name]['title']} · {KINDS[kind]} {n}회"
         pick = st.selectbox("기록", files, format_func=label)
         old = json.loads(pick.read_text(encoding="utf-8"))
         st.caption(f"도구 {old['tool_calls']}번 · {old['tokens']:,}토큰 · {old['seconds']:.0f}초")

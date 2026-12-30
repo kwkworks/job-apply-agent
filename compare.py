@@ -8,9 +8,10 @@ from difflib import SequenceMatcher
 from itertools import combinations
 
 from baseline import run_single
-from graph import run_team
+from graph import LEAD_MODEL, WORKER_MODEL, run_team
 from jobs import HERE, Box
 
+KINDS = {"team": "팀", "big": "단일(큰 모델)", "mini": "단일(작은 모델)"}     # 기록 파일 이름에 쓰는 구분
 RUNS = HERE / "output" / "runs"
 INPUTS = json.loads((HERE / "data" / "inputs.json").read_text(encoding="utf-8"))
 
@@ -51,20 +52,23 @@ def one(name: str, n: int):
     spec = INPUTS[name]
     team = run_team(spec["folder"], spec["postings"], echo=lambda s: print(f"[{name} {n}] {s}", flush=True))
     save(name, "team", n, team)
-    single = run_single(spec["folder"], spec["postings"], budget=team["tool_calls"])    # 팀이 실제로 쓴 만큼
-    save(name, "single", n, single)
-    print(f"[{name} {n}] 단일 에이전트 끝 {single['error']}", flush=True)
+    def single(kind, model):
+        r = run_single(spec["folder"], spec["postings"], budget=team["tool_calls"], model=model)    # 팀이 실제로 쓴 만큼
+        save(name, kind, n, r)
+        print(f"[{name} {n}] {KINDS[kind]} 끝 {r['error']}", flush=True)
+    with ThreadPoolExecutor(2) as ex:
+        list(ex.map(single, ["big", "mini"], [LEAD_MODEL, WORKER_MODEL]))
 
 
 def table() -> str:
     out = []
     for name, spec in INPUTS.items():
         runs = {k: [json.loads(p.read_text(encoding="utf-8")) for p in sorted(RUNS.glob(f"{name}_{k}_*.json"))]
-                for k in ("team", "single")}
+                for k in KINDS}
         if not runs["team"]:
             continue
         cols = [(k, m) for k in runs for m in (measure(r, spec["answer"]) for r in runs[k])]
-        head = [f"{'팀' if k == 'team' else '단일'} {sum(c[0] == k for c in cols[:j + 1])}회" for j, (k, _) in enumerate(cols)]
+        head = [f"{KINDS[k]} {sum(c[0] == k for c in cols[:j + 1])}회" for j, (k, _) in enumerate(cols)]
         out += [f"### {spec['title']}", "", "| 지표 | " + " | ".join(head) + " |", "| --- |" + " ---: |" * len(cols)]
         out += [f"| {key} | " + " | ".join(f"{m[key]:,}" if isinstance(m[key], int) else str(m[key]) for _, m in cols) + " |"
                 for key in cols[0][1]]

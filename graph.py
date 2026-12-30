@@ -116,6 +116,7 @@ class WorkerState(TypedDict):
 
 
 # ---------- 코드로 하는 일 (팀과 단일 에이전트가 함께 쓴다) ----------
+FOREIGN = re.compile(r"[\u0370-\u10ff\u1200-\u1fff\u3040-\u30ff\u4e00-\u9fff]")      # 한글, 로마자, 기호가 아닌 글자
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?(?!\s*(?:개월|주|달|단계|가지|번째|째|순위))")
 
 
@@ -144,6 +145,8 @@ def check_answer(a: dict, pid: str, box: Box) -> list[str]:
     for x in dict.fromkeys(NUMBER.findall(a["text"])):
         if x.replace(",", "") not in known:
             bad.append(f"{tag}: 내 자료와 공고에 없는 숫자 {x}")
+    if m := FOREIGN.search(a["text"]):
+        bad.append(f"{tag}: 한국어 글에 섞인 외국 글자 «{m[0]}»")
     for word in box.cond["쓰지 않을 말"]:
         if word.lower() in a["text"].lower():
             bad.append(f"{tag}: 쓰지 않기로 한 말 «{word}»")
@@ -208,13 +211,18 @@ def split(folder: str, ids: list) -> tuple[Box, list, list]:
     return box, dropped, left
 
 
+def find_id(said: str, ids: list) -> str:
+    """모델이 id 대신 제목 줄 전체를 돌려줘도 알아본다. 못 찾으면 빈 문자열"""
+    return said if said in ids else next((i for i in sorted(ids, key=len, reverse=True) if i in said), "")
+
+
 def overview(box: Box, left: list) -> str:
     """기획용 요약. 본문 전체가 아니라 머리글과 담당 업무 첫 두 줄만 보여 준다."""
     rows = []
     for pid in left:
         p = box.posts[pid]
         duty = [x for x in p["body"].partition("## 담당 업무")[2].partition("\n##")[0].splitlines() if x.strip()][:2]
-        rows.append(f"[{pid}] {p['공고']} / {p['지역']} / 평점 {p['평점']} / 연봉 {p['연봉']}만원\n" + "\n".join(duty))
+        rows.append(f"id: {pid}\n{p['공고']} / {p['지역']} / 평점 {p['평점']} / 연봉 {p['연봉']}만원\n" + "\n".join(duty))
     return (f"[희망 직무] {', '.join(box.cond['희망 직무'])}\n[제외 직무] {', '.join(box.cond['제외 직무'])}\n"
             f"[내 자료 목록] {', '.join(box.profile)}\n\n[내 경력]\n{next(iter(box.profile.values()), '')}\n\n[거르기를 통과한 공고]\n"
             + "\n\n".join(rows))
@@ -225,7 +233,7 @@ PLAN_PROMPT = f"""너는 구직자의 지원 준비를 맡은 팀의 코디네�
 - 희망 직무와 전혀 다르거나 경력으로 지원할 수 없는 것이 분명한 공고만 skipped 에 넣는다. 애매하면 맡겨서 본문을 확인하게 한다.
 - 요약에는 담당 업무 일부만 있다. 워커가 전체 본문을 읽고 숨은 조건을 확인한다.
 - 받은 공고는 모두 tasks 나 skipped 중 한 곳에 넣는다. tasks 는 최대 {MAX_WORKERS}개.
-- brief 에는 이 회사에 맞춰 강조할 경험을 적는다. 회사마다 달라야 한다. 자료에 없는 사실은 적지 않는다."""
+- brief 에는 이 회사에 맞춰 강조할 경험을 적는다. 회사마다 달라야 한다. 숫자나 사실을 옮겨 적지 말고 어느 자료의 어떤 경험인지만 가리킨다."""
 
 RULES = """- 공고는 read_posting, 내 자료는 read_profile 로 읽는다. 호출은 모두 합쳐 최대 {budget}번이다.
 - checks 는 제외 직무, 근무시간, 필수 자격을 한 번씩 쓴다. 담당 업무와 근무 조건을 끝까지 읽는다. 업무 목록 중간에 제외 직무가 숨어 있을 수 있다.
@@ -234,7 +242,7 @@ RULES = """- 공고는 read_posting, 내 자료는 read_profile 로 읽는다. �
   - 필수 자격: 내 자료로 보아 갖추지 못한 것이 분명한 필수 자격이 있으면 '안 맞음'이다. 자료에 적혀 있지 않아 알 수 없으면 '확인 필요'로 하고 ask 에 적는다. 우대 사항은 여기서 따지지 않는다.
 - needs 에는 자격 요건과 우대 사항을 한 줄씩 모두 넣고 내 자료의 근거와 짝짓는다. 없으면 '없음'이라고 쓴다.
 - '안 맞음'이 하나라도 있으면 answers 는 빈 목록으로 둔다. 아니면 지원서 문항마다 답을 쓴다.
-- 답에는 내 자료에 있는 경험과 숫자만 쓴다. 부풀리지 않는다. 못하는 것을 할 수 있다고 쓰지 않는다.
+- 답에는 내 자료에 있는 경험과 숫자만 쓴다. 부풀리지 않는다. 자료에 '지원했다'고 적힌 일을 '담당했다'로 바꾸지 않는다. 지시와 자료가 다르면 자료를 따른다. 못하는 것을 할 수 있다고 쓰지 않는다.
 - 답은 글자 수 제한(공백 포함)의 60~90%로 쓴다. 이 회사의 업무와 내 경험이 이어지는 점을 구체적으로 쓴다. 어느 회사에나 쓸 수 있는 문장은 쓰지 않는다.
 - quote 는 원문의 한 줄을 그대로 옮긴다. 줄이거나 고치거나 여러 줄을 잇지 않는다.
 - ask 에는 지원자만 알 수 있거나 회사에 물어야 할 것만 적는다. 글자 수 같은 것은 코드가 확인하므로 적지 않는다.
@@ -271,6 +279,8 @@ def plan(state: TeamState) -> dict:
         return {"tasks": [], "skipped": [], "todo": [], "round": 1, "problems": {}, "log": ["② 기획: 맡길 공고가 없음"]}
     p = chat(LEAD_MODEL).with_structured_output(Plan).invoke([
         {"role": "system", "content": PLAN_PROMPT}, {"role": "user", "content": overview(box, left)}])
+    for x in [*p.tasks, *p.skipped]:
+        x.id = find_id(x.id, left)
     tasks = {t.id: t.model_dump() for t in p.tasks if t.id in left}         # 없는 공고를 지어냈거나 겹치면 버린다
     skipped = {s.id: s.model_dump() for s in p.skipped if s.id in left and s.id not in tasks}
     for pid in left:            # 말없이 빠뜨린 공고는 코드가 되살린다
@@ -358,8 +368,13 @@ def make_board(rows: list[dict]) -> dict:
         f"[{r['id']}] {r['company']} / {r['title']} / {r['verdict']} / {r['region']} / 평점 {r['rating']} / 연봉 {r['salary']}만원\n"
         + ("\n".join([f"- {c['name']} {c['result']}: {c['note']}" for c in r["report"]["checks"]]
                      + [f"- {x['met']}: {x['need']}" for x in r["report"]["needs"]]) if r["report"] else "- 확인하지 못함") for r in rows)
-    b = chat(LEAD_MODEL).with_structured_output(Board).invoke([
-        {"role": "system", "content": SYNTH_PROMPT}, {"role": "user", "content": brief}])
+    for _ in range(2):          # 외국 글자가 섞이면 한 번만 다시 쓰게 한다
+        b = chat(LEAD_MODEL).with_structured_output(Board).invoke([
+            {"role": "system", "content": SYNTH_PROMPT}, {"role": "user", "content": brief}])
+        if not FOREIGN.search(b.model_dump_json()):
+            break
+    for x in b.companies:
+        x.id = find_id(x.id, [r["id"] for r in rows])
     why = {x.id: x.reason for x in b.companies}
     return {"headline": b.headline, "companies": [{**r, "reason": why.get(r["id"], "")} for r in rows]}
 

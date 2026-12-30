@@ -1,10 +1,12 @@
 """LLM 없이 거르기, 도구, 점검 코드를 확인한다. python check_code.py"""
+import os
 import time
 
 import graph
-from graph import check_answer, check_report, judge, split
+from graph import check_answer, find_id, check_report, judge, split
 from jobs import gate, hide, make_tools
 
+os.environ["OPENAI_API_KEY"] = os.getenv("OPENAI_API_KEY") or "not-used"     # 모델 객체만 만들고 호출하지 않는다
 box, dropped, left = split("sample", [])
 why = {d["company"]: d["reason"] for d in dropped}
 assert set(why) == {"성실산업", "라온미디어", "가람서비스"}, why
@@ -25,7 +27,7 @@ fact = {"file": "프로젝트_서가노트", "quote": "- 명단을 옮겨 적던
 good = {"no": 1, "text": "도담물류의 반복 보고를 줄이고 싶습니다. 명단 정리를 매주 3시간에서 20분으로 줄였습니다. " * 4, "facts": [fact]}
 assert check_answer(good, p1, box) == []
 for wrong in ({"text": good["text"] + "효율 95% 개선"}, {"text": good["text"] + "LangGraph"}, {"text": good["text"] + "한결오피스"},
-              {"text": "짧음"}, {"text": good["text"] * 3}, {"facts": []}, {"facts": [{**fact, "quote": "지어낸 문장"}]}, {"no": 9}):
+              {"text": good["text"] + "नियमित"}, {"text": "짧음"}, {"text": good["text"] * 3}, {"facts": []}, {"facts": [{**fact, "quote": "지어낸 문장"}]}, {"no": 9}):
     assert check_answer({**good, **wrong}, p1, box), wrong
 
 checks = [{"name": n, "result": "괜찮음", "quote": "- 월~금 09:00~18:00, 정규직", "note": ""} for n in graph.CHECKS]
@@ -36,6 +38,8 @@ assert check_report({**rep, "checks": [{**checks[0], "quote": ""}, *checks[1:]]}
 assert check_report({**rep, "checks": [checks[0], {**checks[1], "quote": ""}, checks[2]]}, p1, box)
 no = {**rep, "checks": [{**checks[0], "result": "안 맞음"}, *checks[1:]], "answers": []}
 assert check_report(no, p1, box) == [] and judge(no, p1, box)["verdict"] == "제외"
+
+assert find_id("[01_도담물류] 물류 운영지원 / 마포구", left) == p1 and find_id("없는 회사", left) == ""
 
 # 워커 한 명이 실패해도 다른 결과가 남고, 실패한 회사만 다시 맡기는지 본다
 real = graph.create_agent
